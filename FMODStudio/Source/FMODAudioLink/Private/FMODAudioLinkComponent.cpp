@@ -82,6 +82,7 @@ void UFMODAudioLinkComponent::OnRegister()
 
 void UFMODAudioLinkComponent::OnUnregister()
 {
+    StopLink();
     LinkInstance.Reset();
     AudioComponent = nullptr;
 
