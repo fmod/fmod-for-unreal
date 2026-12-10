@@ -13,6 +13,7 @@
 #include "Async/Async.h"
 
 
+
 FFMODAudioLinkSettingsProxy::FFMODAudioLinkSettingsProxy(const UFMODAudioLinkSettings& InSettings)
 {
     Update(InSettings);
@@ -22,8 +23,7 @@ void FFMODAudioLinkSettingsProxy::Update(const UFMODAudioLinkSettings& InSetting
 {
     InSettings.RequestLoadLinkEvent();
     ReceivingBufferSizeInFrames = InSettings.GetReceivingBufferSizeInFrames();
-    ProducerToConsumerBufferRatio = InSettings.ProducerToConsumerBufferRatio;
-    InitialSilenceFillRatio = InSettings.InitialSilenceFillRatio;
+    TargetLatencyMs = InSettings.TargetLatencyMs;
     FMODLinkEvent = InSettings.LinkEvent;
 }
 
@@ -135,7 +135,7 @@ int32 UFMODAudioLinkSettings::GetReceivingBufferSizeInFrames() const
                 int numBuffers = 0;
                 CoreSystem->getDSPBufferSize(&bufferLength, &numBuffers);
 
-                return bufferLength * numBuffers;
+                return bufferLength;
             }
         }
     }
