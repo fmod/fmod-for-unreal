@@ -11,8 +11,8 @@ enum EventControlKeyInternal
     Stop,
     Play,
     Pause,
-    SequencePause,
-    SequenceResume,
+    Resume,
+    StopImmediate,
     MAX
 };
 
@@ -123,34 +123,30 @@ struct FFMODEventControlExecutionToken : IMovieSceneExecutionToken
                 {
                     if (AudioComponent->GetPaused())
                     {
-                        AudioComponent->ResumeInternal(UFMODAudioComponent::PauseContext::Explicit);
+                        // Resume
+                        AudioComponent->SetPaused(false);
                     }
                     else
                     {
-                        if (AudioComponent->IsPlaying())
-                        {
-                            AudioComponent->Stop();
-                        }
                         AudioComponent->PlayInternal(SystemContext);
                     }
                 }
                 else if (EventControlKey == EventControlKeyInternal::Stop)
                 {
-                    AudioComponent->Stop();
+                    AudioComponent->Stop(EFMODStudioStopMode::ALLOWFADEOUT);
+                }
+                else if (EventControlKey == EventControlKeyInternal::StopImmediate)
+                {
+                    AudioComponent->Stop(EFMODStudioStopMode::IMMEDIATE);
                 }
                 else if (EventControlKey == EventControlKeyInternal::Pause)
                 {
-                    AudioComponent->PauseInternal(UFMODAudioComponent::PauseContext::Explicit);
+                    AudioComponent->SetPaused(true);
                 }
-                else if (EventControlKey == EventControlKeyInternal::SequencePause)
+                else if (EventControlKey == EventControlKeyInternal::Resume)
                 {
-                    AudioComponent->PauseInternal(UFMODAudioComponent::PauseContext::Implicit);
+                    AudioComponent->SetPaused(false);
                 }
-                else if (EventControlKey == EventControlKeyInternal::SequenceResume)
-                {
-                    AudioComponent->ResumeInternal(UFMODAudioComponent::PauseContext::Implicit);
-                }
-
             }
         }
     }
@@ -195,13 +191,20 @@ void FFMODEventControlSectionTemplate::Evaluate(const FMovieSceneEvaluationOpera
         return;
     }
 
+    const EMovieScenePlayerStatus::Type Status = Context.GetStatus();
     TRange<FFrameNumber> PlaybackRange = Context.GetFrameNumberRange();
     TMovieSceneChannelData<const uint8> ChannelData = ControlKeys.GetData();
 
     bool bScrubbed = PlaybackRange.GetUpperBoundValue() - PlaybackRange.GetLowerBoundValue() == 1;
-    if (bScrubbed)
+    if ((bScrubbed && Status == EMovieScenePlayerStatus::Stopped) || 
+        Status == EMovieScenePlayerStatus::Scrubbing ||
+        Status == EMovieScenePlayerStatus::Jumping || 
+        Status == EMovieScenePlayerStatus::Stepping)
     {
-        ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::Stop, FFrameTime(0)));
+        // This gets triggered when the Sequencer starts
+        // If an event played in sequencer previously it is most likely paused and needs to be stopped AND resumed before it can start again.
+        ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::StopImmediate, FFrameTime(0)));
+        ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::Resume, FFrameTime(0)));
     }
     else
     {
@@ -217,13 +220,13 @@ void FFMODEventControlSectionTemplate::Evaluate(const FMovieSceneEvaluationOpera
         }
 
         // Handle direct pause/unpause calls on sequence
-        if (Context.GetStatus() == EMovieScenePlayerStatus::Stopped)
+        if (Status == EMovieScenePlayerStatus::Stopped)
         {
-            ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::SequencePause, FFrameTime(0)));
+            ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::Pause, FFrameTime(0)));
         }
         else
         {
-            ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::SequenceResume, FFrameTime(0)));
+            ExecutionTokens.Add(FFMODEventControlExecutionToken(EventControlKeyInternal::Resume, FFrameTime(0)));
         }
     }
 }

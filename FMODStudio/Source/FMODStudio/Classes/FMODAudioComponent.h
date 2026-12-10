@@ -31,6 +31,15 @@ enum Type
 };
 }
 
+UENUM()
+namespace EFMODStudioStopMode
+{
+    enum Type
+    {
+        ALLOWFADEOUT,
+        IMMEDIATE,
+    };
+}
 
 /** Used to store callback info from FMOD thread to our event */
 struct FTimelineMarkerProperties
@@ -58,17 +67,6 @@ struct FTimelineBeatProperties
         , Tempo(0.0f)
         , TimeSignatureUpper(0)
         , TimeSignatureLower(0)
-    {}
-};
-
-struct FAssetMarkerProperties
-{
-    FString Name;
-    int32 Position;
-    int32 Index;
-    FAssetMarkerProperties()
-        : Position(0)
-        , Index(0)
     {}
 };
 
@@ -120,8 +118,6 @@ struct FFMODOcclusionDetails
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnEventStopped);
 /** called when a sound stops */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnSoundStopped);
-/** called when one of an EventInstance's internal Channels passes an asset marker */
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnAssetMarker, FString, Name, int32, Position, int32, index);
 /** called when we reach a named marker on the timeline */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTimelineMarker, FString, Name, int32, Position);
 /** called when we reach a beat on the timeline */
@@ -199,10 +195,6 @@ public:
     UPROPERTY(BlueprintAssignable)
     FOnSoundStopped OnSoundStopped;
 
-    /** Called when one of an EventInstance's internal Channels passes an asset marker. */
-    UPROPERTY(BlueprintAssignable)
-    FOnAssetMarker OnAssetMarker;
-
     /** Called when we reach a named marker (if bEnableTimelineCallbacks is true). */
     UPROPERTY(BlueprintAssignable)
     FOnTimelineMarker OnTimelineMarker;
@@ -221,7 +213,7 @@ public:
 
     /** Stop an audio component playing its sound cue, issue any delegates if needed. */
     UFUNCTION(BlueprintCallable, Category = "Audio|FMOD|Components")
-    void Stop();
+    void Stop(EFMODStudioStopMode::Type StopMode = EFMODStudioStopMode::ALLOWFADEOUT);
 
     UFUNCTION(BlueprintCallable, Category = "Audio|FMOD|Components")
     void Release();
@@ -343,29 +335,11 @@ protected:
 private:
     bool bDefaultParameterValuesCached;
 
-    enum PauseContext
-    {
-        Explicit,
-        Implicit
-    };
-
-    /** Used for pausing from sequencer. */
-    bool bImplicitlyPaused = false;
-
-    /** Used for pausing from a direct call to pause. */
-    bool bExplicitlyPaused = false;
-
     /** Stored properties to apply next time we create an instance. */
     float StoredProperties[EFMODEventProperty::Count];
 
     /** Internal play function which can play events in the editor. */
     void PlayInternal(EFMODSystemContext::Type Context, bool bReset = false);
-
-    /** Pause the audio component from a sequencer call. */
-    void PauseInternal(PauseContext Pauser);
-
-    /** Resume the audio component from a sequencer call. */
-    void ResumeInternal(PauseContext Pauser);
 
     /** Cache default event parameter values. */
     void CacheDefaultParameterValues();
@@ -387,9 +361,6 @@ private:
 
     /** Timeline Beat callback. */
     void EventCallbackAddBeat(struct FMOD_STUDIO_TIMELINE_BEAT_PROPERTIES *props);
-
-    /** AssetMarker callback.. */
-    void EventCallbackAssetMarker(struct FMOD_STUDIO_ASSET_MARKER_PROPERTIES *props);
 
     /** Programmer Sound Create callback. */
     void EventCallbackCreateProgrammerSound(struct FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES *props);
@@ -417,6 +388,9 @@ private:
 
     /** Release the Studio Instance. */
     void ReleaseEventInstance();
+
+    /** Check if current Event Instance is valid. */
+    bool HasEventInstance() const { return StudioInstance && StudioInstance->isValid(); }
 
     /** Return a cached reference to the current IFMODStudioModule.*/
     IFMODStudioModule& GetStudioModule()
@@ -465,8 +439,6 @@ private:
     TArray<FTimelineMarkerProperties> CallbackMarkerQueue;
     /** Stores the Timeline Beats as they are triggered. */
     TArray<FTimelineBeatProperties> CallbackBeatQueue;
-    /** Stores the Asset Markers as they are triggered. */
-    TArray<FAssetMarkerProperties> CallbackSyncQueue;
 
     /** Direct assignment of programmer sound from other C++ code. */
     FMOD::Sound *ProgrammerSound;
