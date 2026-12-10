@@ -31,6 +31,15 @@ enum Type
 };
 }
 
+UENUM()
+namespace EFMODStudioStopMode
+{
+    enum Type
+    {
+        ALLOWFADEOUT,
+        IMMEDIATE,
+    };
+}
 
 /** Used to store callback info from FMOD thread to our event */
 struct FTimelineMarkerProperties
@@ -204,7 +213,7 @@ public:
 
     /** Stop an audio component playing its sound cue, issue any delegates if needed. */
     UFUNCTION(BlueprintCallable, Category = "Audio|FMOD|Components")
-    void Stop();
+    void Stop(EFMODStudioStopMode::Type StopMode = EFMODStudioStopMode::ALLOWFADEOUT);
 
     UFUNCTION(BlueprintCallable, Category = "Audio|FMOD|Components")
     void Release();
@@ -326,29 +335,11 @@ protected:
 private:
     bool bDefaultParameterValuesCached;
 
-    enum PauseContext
-    {
-        Explicit,
-        Implicit
-    };
-
-    /** Used for pausing from sequencer. */
-    bool bImplicitlyPaused = false;
-
-    /** Used for pausing from a direct call to pause. */
-    bool bExplicitlyPaused = false;
-
     /** Stored properties to apply next time we create an instance. */
     float StoredProperties[EFMODEventProperty::Count];
 
     /** Internal play function which can play events in the editor. */
     void PlayInternal(EFMODSystemContext::Type Context, bool bReset = false);
-
-    /** Pause the audio component from a sequencer call. */
-    void PauseInternal(PauseContext Pauser);
-
-    /** Resume the audio component from a sequencer call. */
-    void ResumeInternal(PauseContext Pauser);
 
     /** Cache default event parameter values. */
     void CacheDefaultParameterValues();
@@ -397,6 +388,9 @@ private:
 
     /** Release the Studio Instance. */
     void ReleaseEventInstance();
+
+    /** Check if current Event Instance is valid. */
+    bool HasEventInstance() const { return StudioInstance && StudioInstance->isValid(); }
 
     /** Return a cached reference to the current IFMODStudioModule.*/
     IFMODStudioModule& GetStudioModule()
