@@ -819,7 +819,7 @@ void FFMODStudioModule::DestroyStudioSystem(EFMODSystemContext::Type Type)
         ClockSinks[Type].Reset();
     }
 
-    if (StudioSystem[Type])
+    if (StudioSystem[Type] && StudioSystem[Type]->isValid())
     {
         int bankCount = 0;
         StudioSystem[Type]->getBankCount(&bankCount);
@@ -830,10 +830,9 @@ void FFMODStudioModule::DestroyStudioSystem(EFMODSystemContext::Type Type)
             mBus->setMute(true);
             StudioSystem[Type]->flushCommands();
         }
-
         verifyfmod(StudioSystem[Type]->release());
-        StudioSystem[Type] = nullptr;
     }
+    StudioSystem[Type] = nullptr;
 }
 
 void FFMODStudioModule::UnloadBanks(EFMODSystemContext::Type Type)

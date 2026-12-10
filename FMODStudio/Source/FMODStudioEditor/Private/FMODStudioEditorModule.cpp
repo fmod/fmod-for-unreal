@@ -51,6 +51,8 @@
 #include "Interfaces/IMainFrameModule.h"
 #include "ToolMenus.h"
 
+#include "SFMODValidationPanel.h"
+
 #include "fmod_studio.hpp"
 
 #define LOCTEXT_NAMESPACE "FMODStudio"
@@ -365,9 +367,8 @@ void FFMODStudioEditorModule::OnPostEngineInit()
 
     if (!IsRunningCommandlet())
     {
-        // Build assets when asset registry has finished loading
-        FAssetRegistryModule& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(AssetRegistryConstants::ModuleName);
-        AssetRegistry.Get().OnFilesLoaded().AddLambda([this]() { ProcessBanks(); });
+        // Process Banks and Build assets
+        ProcessBanks();
     }
 
     // Bind to bank update notifier to reload banks when they change on disk
@@ -576,10 +577,24 @@ void FFMODStudioEditorModule::ValidateFMOD()
 
     if (!Connected)
     {
-        if (EAppReturnType::No ==
-            FMessageDialog::Open(EAppMsgType::YesNo,
-                LOCTEXT("SetStudioBuildStudioNotRunning",
-                    "FMODStudio does not appear to be running.  Only some validation will occur.  Do you want to continue anyway?")))
+        TSharedRef<SWindow> Window = SNew(SWindow)
+            .Title(LOCTEXT("StudioNotRunningTitle", "FMOD Studio"))
+            .SizingRule(ESizingRule::Autosized)
+            .SupportsMinimize(false)
+            .SupportsMaximize(false);
+
+        TSharedPtr<class SFMODValidationPanel> FMODValidationPanel = SNew(SFMODValidationPanel);
+
+        // Give the widget a reference to the window it must close.
+        FMODValidationPanel->DialogWindow = Window;
+
+        Window->SetContent(FMODValidationPanel.ToSharedRef());
+
+        FSlateApplication::Get().AddModalWindow(
+            Window,
+            FSlateApplication::Get().GetActiveTopLevelWindow());
+
+        if (FMODValidationPanel->ReturnValue == EAppReturnType::No)
         {
             return;
         }
