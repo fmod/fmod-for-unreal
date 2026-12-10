@@ -358,6 +358,10 @@ namespace Studio
 
         FMOD_RESULT F_API getUserData(void **userdata) const;
         FMOD_RESULT F_API setUserData(void *userdata);
+
+        FMOD_RESULT F_API getUserPropertyCount(int *count) const;
+        FMOD_RESULT F_API getUserPropertyByIndex(int index, FMOD_STUDIO_USER_PROPERTY *property) const;
+        FMOD_RESULT F_API getUserProperty(const char *name, FMOD_STUDIO_USER_PROPERTY *property) const;
     };
 
     class CommandReplay

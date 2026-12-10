@@ -98,7 +98,7 @@ void UFMODAudioComponent::OnRegister()
     if (IsActive() && bAutoActivate)
     {
         FMOD_STUDIO_PLAYBACK_STATE state = FMOD_STUDIO_PLAYBACK_STOPPED;
-        if (StudioInstance && StudioInstance->isValid())
+        if (HasEventInstance())
         {
             StudioInstance->getPlaybackState(&state);
         }
@@ -157,7 +157,7 @@ void UFMODAudioComponent::PostEditChangeProperty(FPropertyChangedEvent &e)
 void UFMODAudioComponent::OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport)
 {
     Super::OnUpdateTransform(UpdateTransformFlags, Teleport);
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_3D_ATTRIBUTES attr = { { 0 } };
         attr.position = FMODUtils::ConvertWorldVector(GetComponentTransform().GetLocation());
@@ -436,7 +436,7 @@ void UFMODAudioComponent::TickComponent(float DeltaTime, enum ELevelTick TickTyp
     {
         FMOD_STUDIO_PLAYBACK_STATE state = FMOD_STUDIO_PLAYBACK_STOPPED;
 
-        if (StudioInstance)
+        if (HasEventInstance())
         {
             if (GetStudioModule().HasListenerMoved())
             {
@@ -500,6 +500,7 @@ void UFMODAudioComponent::SetEvent(UFMODEvent *NewEvent)
     {
         ReleaseEventCache();
         Event = NewEvent;
+        CacheDefaultParameterValues();
     }
 
     if (bPlay)
@@ -850,43 +851,16 @@ void UFMODAudioComponent::PlayInternal(EFMODSystemContext::Type Context, bool bR
     }
 }
 
-void UFMODAudioComponent::PauseInternal(PauseContext Pauser)
-{
-    if (Pauser == Implicit)
-    {
-        bImplicitlyPaused = true;
-    }
-    if (Pauser == Explicit)
-    {
-        bExplicitlyPaused = true;
-    }
-
-    SetPaused(true);
-}
-
-void UFMODAudioComponent::ResumeInternal(PauseContext Pauser)
-{
-    if (GetPaused())
-    {
-        if (Pauser == Implicit)
-        {
-            bImplicitlyPaused = false;
-        }
-        if (Pauser == Explicit)
-        {
-            bExplicitlyPaused = false;
-        }
-
-        SetPaused(bImplicitlyPaused || bExplicitlyPaused);
-    }
-}
-
-void UFMODAudioComponent::Stop()
+void UFMODAudioComponent::Stop(EFMODStudioStopMode::Type StopMode)
 {
     UE_LOG(LogFMOD, Verbose, TEXT("UFMODAudioComponent %p Stop"), this);
-    if (StudioInstance && StudioInstance->isValid())
+    if (HasEventInstance())
     {
-        StudioInstance->stop(FMOD_STUDIO_STOP_ALLOWFADEOUT);
+        FMOD_RESULT Result = StudioInstance->stop(StaticCast<FMOD_STUDIO_STOP_MODE>(StopMode));
+        if (Result != FMOD_OK)
+        {
+            UE_LOG(LogFMOD, Warning, TEXT("Failed to stop instance"));
+        }
     }
 
     wasOccluded = false;
@@ -915,7 +889,7 @@ void UFMODAudioComponent::ReleaseEventCache()
 
 void UFMODAudioComponent::ReleaseEventInstance()
 {
-    if (StudioInstance && StudioInstance->isValid())
+    if (HasEventInstance())
     {
         if (NeedDestroyProgrammerSoundCallback)
         {
@@ -936,7 +910,7 @@ void UFMODAudioComponent::ReleaseEventInstance()
 void UFMODAudioComponent::KeyOff()
 {
     UE_LOG(LogFMOD, Verbose, TEXT("UFMODAudioComponent %p KeyOff"), this);
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         StudioInstance->keyOff();
     }
@@ -948,7 +922,7 @@ void UFMODAudioComponent::OnPlaybackCompleted()
     SetActive(false);
     SetComponentTickEnabled(false);
 
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         UE_LOG(LogFMOD, Verbose, TEXT("UFMODAudioComponent %p PlaybackCompleted"), this);
         Release();
@@ -966,12 +940,19 @@ void UFMODAudioComponent::OnPlaybackCompleted()
 
 bool UFMODAudioComponent::IsPlaying(void)
 {
-    return IsActive();
+    if (!HasEventInstance())
+    {
+        return false;
+    }
+    FMOD_STUDIO_PLAYBACK_STATE state = FMOD_STUDIO_PLAYBACK_STOPPED;
+    StudioInstance->getPlaybackState(&state);
+
+    return IsActive() && state != FMOD_STUDIO_PLAYBACK_STOPPED && state != FMOD_STUDIO_PLAYBACK_STOPPING;
 }
 
 void UFMODAudioComponent::SetVolume(float Volume)
 {
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->setVolume(Volume);
         if (Result != FMOD_OK)
@@ -983,7 +964,7 @@ void UFMODAudioComponent::SetVolume(float Volume)
 
 void UFMODAudioComponent::SetPitch(float Pitch)
 {
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->setPitch(Pitch);
         if (Result != FMOD_OK)
@@ -995,7 +976,7 @@ void UFMODAudioComponent::SetPitch(float Pitch)
 
 void UFMODAudioComponent::SetPaused(bool Paused)
 {
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->setPaused(Paused);
         if (Result != FMOD_OK)
@@ -1008,7 +989,7 @@ void UFMODAudioComponent::SetPaused(bool Paused)
 bool UFMODAudioComponent::GetPaused()
 {
     bool Paused = false;
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->getPaused(&Paused);
         if (Result != FMOD_OK)
@@ -1021,7 +1002,7 @@ bool UFMODAudioComponent::GetPaused()
 
 void UFMODAudioComponent::SetParameter(FName Name, float Value)
 {
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->setParameterByName(TCHAR_TO_UTF8(*Name.ToString()), Value);
         if (Result != FMOD_OK)
@@ -1035,7 +1016,7 @@ void UFMODAudioComponent::SetParameter(FName Name, float Value)
 void UFMODAudioComponent::SetProperty(EFMODEventProperty::Type Property, float Value)
 {
     verify(Property < EFMODEventProperty::Count);
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->setProperty((FMOD_STUDIO_EVENT_PROPERTY)Property, Value);
         if (Result != FMOD_OK)
@@ -1068,7 +1049,7 @@ int32 UFMODAudioComponent::GetLength() const
 
 void UFMODAudioComponent::SetTimelinePosition(int32 Time)
 {
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->setTimelinePosition(Time);
         if (Result != FMOD_OK)
@@ -1081,7 +1062,7 @@ void UFMODAudioComponent::SetTimelinePosition(int32 Time)
 int32 UFMODAudioComponent::GetTimelinePosition()
 {
     int Time = 0;
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->getTimelinePosition(&Time);
         if (Result != FMOD_OK)
@@ -1101,7 +1082,7 @@ float UFMODAudioComponent::GetParameter(FName Name)
 
     float *CachedValue = ParameterCache.Find(Name);
     float Value = CachedValue ? *CachedValue : 0.0;
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->getParameterByName(TCHAR_TO_UTF8(*Name.ToString()), &Value);
         if (Result != FMOD_OK)
@@ -1120,7 +1101,7 @@ void UFMODAudioComponent::GetParameterValue(FName Name, float &UserValue, float 
     }
 
     float *CachedValue = ParameterCache.Find(Name);
-    if (StudioInstance)
+    if (HasEventInstance())
     {
         FMOD_RESULT Result = StudioInstance->getParameterByName(TCHAR_TO_UTF8(*Name.ToString()), &UserValue, &FinalValue);
         if (Result != FMOD_OK)

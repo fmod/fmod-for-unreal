@@ -1,18 +1,17 @@
 // Copyright (c), Firelight Technologies Pty, Ltd. 2023-2026.
 
 #include "FMODAudioLinkInputClient.h"
-#include "FMODAudioLinkLog.h"
-#include "FMODAudioLinkSettings.h"
-#include "FMODAudioLinkFactory.h"
 #include "FMODAudioLinkComponent.h"
+#include "FMODAudioLinkFactory.h"
+#include "FMODAudioLinkLog.h"
 #include "FMODEvent.h"
 
-#include "FMODStudioModule.h"
 #include "FMODBlueprintStatics.h"
+#include "FMODStudioModule.h"
 
-#include <inttypes.h>
 #include "Async/Async.h"
 #include "Templates/SharedPointer.h"
+#include <inttypes.h>
 
 class InputClientRef
 {
@@ -56,41 +55,86 @@ void FFMODAudioLinkInputClient::Register(const FName& NameOfProducingSource)
     }
 
     AsyncTask(ENamedThreads::GameThread, []
-    {
-        const auto AudioDeviceManager = FAudioDeviceManager::Get();
-        if (UNLIKELY(!AudioDeviceManager))
         {
-            UE_LOG(LogFMODAudioLink, Warning, TEXT("FFMODAudioLinkInputClient::Register: No AudioDeviceManager at registration."));
-            return;
-        }
-        const auto AudioDevice = AudioDeviceManager->GetActiveAudioDevice();
-        if (UNLIKELY(!AudioDevice))
-        {
-            UE_LOG(LogFMODAudioLink, Warning, TEXT("FFMODAudioLinkInputClient::Register: No active AudioDevice at registration."));
-            return;
-        }
-        UE_CLOG(UNLIKELY(AudioDevice->GetMaxChannels() == 0), LogFMODAudioLink, Verbose,
-            TEXT("FMODAudioLink: The current AudioDevice %d has 0 MaxChannels. Consider setting AudioMaxChannels to a sensible value in the Engine config file's TargetSettings for your platform."),
-            AudioDevice->DeviceID);
+            const auto AudioDeviceManager = FAudioDeviceManager::Get();
+            if (UNLIKELY(!AudioDeviceManager))
+            {
+                UE_LOG(LogFMODAudioLink, Warning, TEXT("FFMODAudioLinkInputClient::Register: No AudioDeviceManager at registration."));
+                return;
+            }
+            const auto AudioDevice = AudioDeviceManager->GetActiveAudioDevice();
+            if (UNLIKELY(!AudioDevice))
+            {
+                UE_LOG(LogFMODAudioLink, Warning, TEXT("FFMODAudioLinkInputClient::Register: No active AudioDevice at registration."));
+                return;
+            }
+            UE_CLOG(UNLIKELY(AudioDevice->GetMaxChannels() == 0), LogFMODAudioLink, Verbose,
+                TEXT("FMODAudioLink: The current AudioDevice %d has 0 MaxChannels. Consider setting AudioMaxChannels to a sensible value in the Engine config file's TargetSettings for your platform."),
+                AudioDevice->DeviceID);
 
-        UE_CLOG(!FFMODAudioLinkFactory::bHasSubmix,
-            LogFMODAudioLink, Verbose, TEXT("FMODAudioLink: No initial submix got routed to AudioLink. Consider creating custom versions of global submixes in Project Settings Audio, and Enable Audio Link in their advanced settings."));
-    });
+            UE_CLOG(!FFMODAudioLinkFactory::bHasSubmix,
+                LogFMODAudioLink, Verbose, TEXT("FMODAudioLink: No initial submix got routed to AudioLink. Consider creating custom versions of global submixes in Project Settings Audio, and Enable Audio Link in their advanced settings."));
+        });
 }
 
 void FFMODAudioLinkInputClient::Unregister()
 {
     UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::Unregister."));
+    Stop();
+    Release();
 }
 
-FFMODAudioLinkInputClient::FFMODAudioLinkInputClient(const FSharedBufferedOutputPtr& ToConsumeFrom, const UAudioLinkSettingsAbstract::FSharedSettingsProxyPtr& Settings, FName NameOfProducingSource)
-    : WeakProducer(ToConsumeFrom)
-    , Settings(Settings)
+FFMODAudioLinkInputClient::FFMODAudioLinkInputClient(const FSharedFMODAudioLinkSettingsProxyPtr Settings, FName NameOfProducingSource)
+    : Settings(Settings)
     , ProducerName(NameOfProducingSource)
 {
     check(Settings.IsValid());
     Register(NameOfProducingSource);
-    UnrealFormat = {};
+}
+
+void FFMODAudioLinkInputClient::CreateProgrammerSound(IBufferedAudioOutput::FBufferFormat Format)
+{
+    // Create the sound as early as possible so UE can start filling it with data
+    FMOD::Studio::System* StudioSystem = GetStudioSystem();
+    FMOD::System* CoreSystem = nullptr;
+    if (!StudioSystem || StudioSystem->getCoreSystem(&CoreSystem) != FMOD_OK || !CoreSystem)
+    {
+        UE_LOG(LogFMODAudioLink, Warning, TEXT("FFMODAudioLinkInputClient::CreateProgrammerSound: No FMOD system available."));
+        return;
+    }
+    
+    TotalSamples = Offset = 0;
+
+    const int TargetLatencyMs = FMath::Max<int>(1, Settings->GetTargetLatencyMs());
+    const int SamplesPerBlock = Format.NumSamplesPerBlock / Format.NumChannels;
+
+    TargetLatencySamples = FMath::RoundFromZero((TargetLatencyMs * 0.001f) * Format.NumSamplesPerSec);
+    const int TargetLatencyBlocks = FMath::DivideAndRoundUp<int>(TargetLatencySamples, SamplesPerBlock);
+    const int CapacityAligned = TargetLatencyBlocks * SamplesPerBlock * Format.NumChannels * 2;
+
+    // Create sound info
+    FMOD_CREATESOUNDEXINFO exinfo = {};
+    exinfo.cbsize = sizeof(FMOD_CREATESOUNDEXINFO);
+    exinfo.numchannels = Format.NumChannels;
+    exinfo.defaultfrequency = Format.NumSamplesPerSec;
+    exinfo.length = SoundLength = CapacityAligned * sizeof(float);
+    exinfo.format = FMOD_SOUND_FORMAT_PCMFLOAT;
+    exinfo.userdata = this;
+    FMOD_MODE flags = FMOD_OPENUSER | FMOD_LOOP_NORMAL;
+
+    FString sourceName = GetProducerName().ToString();
+    FMOD_RESULT result = CoreSystem->createSound(
+        TCHAR_TO_ANSI(*sourceName),
+        flags,
+        &exinfo,
+        &ProgrammerSound
+    );
+    UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("CreateProgrammerSound: %s, NumChannels=%d, SampleRate=%d Hz, SoundLength=%d, TargetLatencyMs=%d, TargetLatencySamples=%d, Result = %d."), *sourceName, exinfo.numchannels, exinfo.defaultfrequency, SoundLength, TargetLatencyMs, TargetLatencySamples, result);
+
+    if (result != FMOD_OK)
+    {
+        UE_LOG(LogFMODAudioLink, Error, TEXT("CreateSound failed: %s , Result = %d."), *sourceName, result);
+    }
 }
 
 FFMODAudioLinkInputClient::~FFMODAudioLinkInputClient()
@@ -98,75 +142,44 @@ FFMODAudioLinkInputClient::~FFMODAudioLinkInputClient()
     Unregister();
 }
 
-FMOD_RESULT F_CALL pcmreadcallback(FMOD_SOUND* inSound, void* data, unsigned int datalen)
+void ReleaseProgrammerSound(FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES* props)
 {
-    FMOD::Sound* sound = (FMOD::Sound*)inSound;
-    FFMODAudioLinkInputClient* ConsumerSP;
-    sound->getUserData((void**)&ConsumerSP);
-
-    ConsumerSP->GetSamples((float*)data, datalen / sizeof(float));
-
-    return FMOD_OK;
+    if (props->sound)
+    {
+        UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient: Destroying programmer sound"));
+        FMOD_RESULT Result = ((FMOD::Sound*)props->sound)->release();
+        verifyfmod(Result);
+    }
 }
 
-FMOD_RESULT F_CALL SoundCallback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE* event, void* parameters)
+FMOD_RESULT F_CALL FFMODAudioLinkInputClient::EventCallback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE* event, void* parameters)
 {
     FMOD_RESULT result = FMOD_OK;
     FMOD::Studio::EventInstance* eventInstance = (FMOD::Studio::EventInstance*)event;
 
+    InputClientRef* ClientRef;
+    result = eventInstance->getUserData((void**)&ClientRef);
+    FFMODAudioLinkInputClient* ConsumerPtr = &ClientRef->InputClient.Get();
+    FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES* props = (FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES*)parameters;
+
     if (type == FMOD_STUDIO_EVENT_CALLBACK_CREATE_PROGRAMMER_SOUND)
     {
-        InputClientRef* ClientRef;
-        result = eventInstance->getUserData((void**)&ClientRef);
-
-        FFMODAudioLinkInputClient* ConsumerPtr = &ClientRef->InputClient.Get();
-        auto formatInfo = ConsumerPtr->GetFormat();
-
-        FMOD::System* CoreSystem = nullptr;
-        GetStudioSystem()->getCoreSystem(&CoreSystem);
-
-        // Create sound info
-        FMOD_CREATESOUNDEXINFO exinfo;
-        memset(&exinfo, 0, sizeof(FMOD_CREATESOUNDEXINFO));
-        exinfo.cbsize               = sizeof(FMOD_CREATESOUNDEXINFO);                                           /* Required. */
-        exinfo.numchannels          = formatInfo->NumChannels;                                                  /* Number of channels in the sound. */
-        exinfo.defaultfrequency     = formatInfo->NumSamplesPerSec;                                             /* Default playback rate of sound. */
-        exinfo.decodebuffersize     = formatInfo->NumSamplesPerBlock / exinfo.numchannels;                      /* Chunk size of stream update in samples. Should match the FMOD System. */
-        exinfo.length               = exinfo.defaultfrequency * exinfo.numchannels * sizeof(signed short) * 5;  /* Length of PCM data in bytes of whole song (for Sound::getLength) */
-        exinfo.format               = FMOD_SOUND_FORMAT_PCMFLOAT;                                               /* Data format of sound. */
-        exinfo.pcmreadcallback      = pcmreadcallback;                                                          /* User callback for reading. */
-        exinfo.userdata             = ConsumerPtr;
-
-        FMOD::Sound* ProgrammerSound = NULL;
-        FString sourceName = ConsumerPtr->GetProducerName().ToString();
-        result = CoreSystem->createSound(TCHAR_TO_ANSI(*sourceName), FMOD_OPENUSER | FMOD_CREATESTREAM, &exinfo, &ProgrammerSound);
-        if (result != FMOD_OK)
-        {
-            UE_LOG(LogFMODAudioLink, Error, TEXT("CreateSound failed: %s , Result = %d."), *sourceName, result);
-        }
-
+        // Sound was created in constructor
         // Pass the sound to FMOD
-        FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES* props = (FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES*)parameters;
-        props->sound = (FMOD_SOUND*)ProgrammerSound;
+        props->sound = (FMOD_SOUND*)ConsumerPtr->ProgrammerSound;
         props->subsoundIndex = -1;
-        UE_LOG(LogFMODAudioLink, Verbose, TEXT("Sound Created: %s , Consumer = %p."), *sourceName, ConsumerPtr);
     }
     else if (type == FMOD_STUDIO_EVENT_CALLBACK_DESTROY_PROGRAMMER_SOUND)
     {
-        // Obtain the sound
-        FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES* props = (FMOD_STUDIO_PROGRAMMER_SOUND_PROPERTIES*)parameters;
-        FMOD::Sound* sound = (FMOD::Sound*)props->sound;
-
-        // Release the sound
-        UE_LOG(LogFMODAudioLink, Verbose, TEXT("Sound Release: %p."), sound);
-        result = sound->release();
+        if (ConsumerPtr->ProgrammerSound == (FMOD::Sound*)props->sound)
+        {
+            ConsumerPtr->ProgrammerSound = nullptr;
+        }
+        ReleaseProgrammerSound(props);
     }
     else if (type == FMOD_STUDIO_EVENT_CALLBACK_DESTROYED)
     {
-        InputClientRef* ClientRef = nullptr;
-        result = eventInstance->getUserData((void**)&ClientRef);
-
-        UE_LOG(LogFMODAudioLink, Verbose, TEXT("Event Destroyed: ClientRef = %p."), ClientRef);
+        UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient: Event Destroyed: ClientRef = %p."), ClientRef);
         if (ClientRef)
         {
             delete ClientRef;
@@ -176,83 +189,88 @@ FMOD_RESULT F_CALL SoundCallback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUD
     return result;
 }
 
-void FFMODAudioLinkInputClient::Start(USceneComponent* InComponent)
+void FFMODAudioLinkInputClient::SetupEvent(USceneComponent* InComponent)
 {
     Stop();
-    check(!IsLoadedHandle.IsValid());
 
-    FFMODAudioLinkSettingsProxy* FMODSettings = static_cast<FFMODAudioLinkSettingsProxy*>(Settings.Get());
-    const auto LinkEvent = FMODSettings->GetLinkEvent();
+    const auto LinkEvent = Settings->GetLinkEvent();
 
     auto SelfSP = AsShared();
-    auto PlayLambda = [SelfSP, LinkEvent, InComponent]()
+    auto SetupEventLambda = [SelfSP, LinkEvent, InComponent]()
         {
-            UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::Start: SelfSP = %p, LinkEvent = %s, InComponent = %p.")
-                    , &SelfSP, *LinkEvent.Get()->GetName(), &InComponent);
-
+            FMOD::Studio::EventInstance* EventInst = nullptr;
             FMOD::Studio::EventDescription* EventDesc = IFMODStudioModule::Get().GetEventDescription(LinkEvent.Get());
-            if (EventDesc != nullptr)
+            if (!EventDesc || EventDesc->createInstance(&EventInst) != FMOD_OK || !EventInst)
             {
-                FMOD::Studio::EventInstance* EventInst = NULL;
-                EventDesc->createInstance(&EventInst);
-                SelfSP->EventInstance = EventInst;
-                if (EventInst != nullptr)
-                {
-                    FTransform EventTransform = InComponent ? InComponent->GetComponentTransform() : FTransform();
-                    FMOD_3D_ATTRIBUTES EventAttr = { { 0 } };
-                    FMODUtils::Assign(EventAttr, EventTransform);
-                    EventInst->set3DAttributes(&EventAttr);
-
-                    EventInst->setCallback(SoundCallback, FMOD_STUDIO_EVENT_CALLBACK_CREATE_PROGRAMMER_SOUND | FMOD_STUDIO_EVENT_CALLBACK_DESTROY_PROGRAMMER_SOUND | FMOD_STUDIO_EVENT_CALLBACK_DESTROYED);
-
-                    InputClientRef* callbackMemory = new InputClientRef(SelfSP);
-
-                    EventInst->setUserData(callbackMemory);
-
-                    bool bIs3d = 0;
-                    EventDesc->is3D(&bIs3d);
-                    if (bIs3d)
-                    {
-                        // delay start
-                        SelfSP->bShouldDelayStart = true;
-                        UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::Start: Delaying start of 3D EventInstance."));
-                    }
-                    else
-                    {
-                        SelfSP->bShouldDelayStart = false;
-                        EventInst->start();
-                    }
-                }
+                UE_LOG(LogFMODAudioLink, Warning, TEXT("FFMODAudioLinkInputClient::SetupEvent: Unable to create an instance of the link event."));
+                return;
             }
+            EventDesc->is3D(&SelfSP->bIs3d);
+
+            UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::SetupEvent: SelfSP = %p, LinkEvent = %s, InComponent = %p."),
+                &SelfSP, *LinkEvent.Get()->GetName(), &InComponent);
+
+            FTransform EventTransform = InComponent ? InComponent->GetComponentTransform() : FTransform();
+            FMOD_3D_ATTRIBUTES EventAttr = { { 0 } };
+            FMODUtils::Assign(EventAttr, EventTransform);
+            EventInst->set3DAttributes(&EventAttr);
+
+            EventInst->setCallback(EventCallback, FMOD_STUDIO_EVENT_CALLBACK_CREATE_PROGRAMMER_SOUND | FMOD_STUDIO_EVENT_CALLBACK_DESTROY_PROGRAMMER_SOUND | FMOD_STUDIO_EVENT_CALLBACK_DESTROYED);
+            EventInst->setUserData(new InputClientRef(SelfSP));
+
+            SelfSP->EventInstance = EventInst;
         };
 
-    FMODSettings->IsEventDataLoaded() ? PlayLambda() : FMODSettings->RegisterCallback(PlayLambda, IsLoadedHandle);
+    Settings->IsEventDataLoaded() ? SetupEventLambda() : Settings->RegisterCallback(SetupEventLambda, IsLoadedHandle);
+}
+
+void FFMODAudioLinkInputClient::PlayEvent()
+{
+    if (bIs3d)
+    {
+        // delay start
+        bShouldDelayStart = true;
+        UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::PlayEvent: Delaying start of 3D EventInstance."));
+    }
+    else
+    {
+        bShouldDelayStart = false;
+        UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::PlayEvent: Starting EventInstance."));
+        EventInstance->start();
+        bHasStarted = true;
+    }
 }
 
 void FFMODAudioLinkInputClient::Stop()
 {
-    if (EventInstance->isValid())
+    bShouldDelayStart = false;
+    bHasStarted = false;
+
+    if (EventInstance && EventInstance->isValid())
     {
         UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::Stop: Stopping EventInstance."));
-        bExitEarly = true;
         EventInstance->stop(FMOD_STUDIO_STOP_ALLOWFADEOUT);
-        EventInstance->release();
-        EventInstance->setCallback(nullptr);
     }
+}
 
+void FFMODAudioLinkInputClient::Release()
+{
     if (IsLoadedHandle.IsValid())
     {
-        FFMODAudioLinkSettingsProxy* FMODSettings = static_cast<FFMODAudioLinkSettingsProxy*>(Settings.Get());
-        check(FMODSettings);
-
-        FMODSettings->UnRegisterCallback(IsLoadedHandle);
+        Settings->UnRegisterCallback(IsLoadedHandle);
         IsLoadedHandle.Reset();
+    }
+
+    if (EventInstance && EventInstance->isValid())
+    {
+        EventInstance->release();
+        EventInstance = nullptr;
     }
 }
 
 void FFMODAudioLinkInputClient::UpdateWorldState(const FWorldState& InParams)
 {
-    if (EventInstance->isValid())
+    if (EventInstance && EventInstance->isValid())
     {
         const FTransform& T = InParams.WorldTransform;
         FMOD_3D_ATTRIBUTES attr = { { 0 } };
@@ -266,74 +284,49 @@ void FFMODAudioLinkInputClient::UpdateWorldState(const FWorldState& InParams)
             EventInstance->start();
             UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkInputClient::UpdateWorldState: Starting EventInstance."));
             bShouldDelayStart = false;
+            bHasStarted = true;
         }
     }
 }
 
-bool FFMODAudioLinkInputClient::GetSamples(float* data, unsigned int dataLenSamples)
+// Used with FMODAudioLinkSourcePushed
+bool FFMODAudioLinkInputClient::ConsumeSamples(const float* Data, int32 NumSamples)
 {
-    FSharedBufferedOutputPtr StrongBufferProducer{ WeakProducer.Pin() };
-    FMemory::Memset(data, 0, dataLenSamples);
-    if (!StrongBufferProducer.IsValid())
+    void* part1 = nullptr;
+    void* part2 = nullptr;
+    unsigned int length1 = 0;
+    unsigned int length2 = 0;
+
+    const unsigned int bytesPerSample = sizeof(float);
+
+    if (ProgrammerSound)
     {
-        // No audio source
-        UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkInputClient::GetSamples: Producer is not valid, This=0x%p"), this);
-        return false;
-    }
+        FMOD_RESULT result = ProgrammerSound->lock(
+            Offset,
+            NumSamples * bytesPerSample,
+            &part1, &part2, &length1, &length2);
 
-    static const int NumStarvedBuffersBeforeStop = 5;
-    int NumStarvedBuffersInARow = 0;
+        FMemory::Memcpy(part1, Data, length1);
 
-    int NumSamplesPopped = 0;
-    int NumSamplesReceived = 0;
-    bool bMoreDataRemaining = false;
-    do 
-    {
-        bMoreDataRemaining = StrongBufferProducer->PopBuffer(data, dataLenSamples, NumSamplesPopped);
-        NumSamplesReceived += NumSamplesPopped;
-
-        UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkInputClient::GetSamples: (post-pop), SamplesPopped=%d, SamplesNeeded=%d, NumSamplesReceived=%d, MoreRemaining=%d This=0x%p"),
-            NumSamplesPopped, dataLenSamples - NumSamplesPopped, NumSamplesReceived, bMoreDataRemaining, this);
-
-        if (NumSamplesPopped <= 0)
+        if (length2 > 0)
         {
-            NumStarvedBuffersInARow++;
+            FMemory::Memcpy(part2, reinterpret_cast<const uint8*>(Data) + length1, length2);
         }
-        else
+        ProgrammerSound->unlock(part1, part2, length1, length2);
+        TotalSamples += NumSamples;
+
+        UE_LOG(LogFMODAudioLink, VeryVerbose,
+            TEXT("FFMODAudioLinkInputClient::ConsumeSamples: NumSamplesReceived=%d, SamplesRequested=%d, OffsetInBytes=%d, TotalSamplesReceived=%d This=0x%p"),
+            NumSamples, (length1 + length2) / bytesPerSample, Offset, TotalSamples, this);
+        Offset = (Offset + NumSamples * bytesPerSample) % SoundLength;
+
+        if (!bHasStarted && TotalSamples >= TargetLatencySamples)
         {
-            NumStarvedBuffersInARow = 0;
+            UE_LOG(LogFMODAudioLink, Verbose, TEXT("ConsumeSamples::PlayEvent : Offset = %d, TotalSamples = %d, TargetLatencySamples = %d."), Offset, TotalSamples, TargetLatencySamples);
+            PlayEvent();
         }
 
-        if (!bMoreDataRemaining || bExitEarly || NumStarvedBuffersInARow > NumStarvedBuffersBeforeStop)
-        {
-            break;
-        }
+        return true;
     }
-    while (NumSamplesReceived < (int)dataLenSamples);
-
-    return true;
-}
-
-IBufferedAudioOutput::FBufferFormat* FFMODAudioLinkInputClient::GetFormat()
-{
-    // Ensure we're still listening to a sub mix that exists.
-    FSharedBufferedOutputPtr StrongPtr{ WeakProducer.Pin() };
-    if (!StrongPtr.IsValid())
-    {
-        UE_LOG(LogFMODAudioLink, Verbose, TEXT("FMODAudioLinkInputClient::GetFormat: FSharedBufferedOutputPtr not valid."));
-        return nullptr;
-    }
-    else if (UnrealFormat.NumChannels == 0)
-    {
-        ensure(StrongPtr->GetFormat(UnrealFormat));
-    }
-
-    return &UnrealFormat;
-}
-
-void FFMODAudioLinkInputClient::SetFormat(const IBufferedAudioOutput::FBufferFormat *AudioFormat)
-{
-    UnrealFormat.NumChannels = AudioFormat->NumChannels;
-    UnrealFormat.NumSamplesPerBlock = AudioFormat->NumSamplesPerBlock;
-    UnrealFormat.NumSamplesPerSec = AudioFormat->NumSamplesPerSec;
+    return false;
 }
