@@ -10,7 +10,7 @@ struct FFMODAudioLinkSourcePushed : IAudioLinkSourcePushed
 {
     int32 SourceId = INDEX_NONE;
     int32 NumFramesReceivedSoFar = INDEX_NONE;
-    FSharedBufferedOutputPtr ProducerSP;
+    int32 NumFramesPushed = 0;
     FSharedFMODAudioLinkInputClientPtr ConsumerSP;
     IAudioLinkFactory::FAudioLinkSourcePushedCreateArgs CreateArgs;
 
