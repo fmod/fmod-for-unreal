@@ -219,6 +219,9 @@ FMOD_RESULT F_API FMOD_Studio_Bank_GetVCACount(FMOD_STUDIO_BANK *bank, int *coun
 FMOD_RESULT F_API FMOD_Studio_Bank_GetVCAList(FMOD_STUDIO_BANK *bank, FMOD_STUDIO_VCA **array, int capacity, int *count);
 FMOD_RESULT F_API FMOD_Studio_Bank_GetUserData(FMOD_STUDIO_BANK *bank, void **userdata);
 FMOD_RESULT F_API FMOD_Studio_Bank_SetUserData(FMOD_STUDIO_BANK *bank, void *userdata);
+FMOD_RESULT F_API FMOD_Studio_Bank_GetUserPropertyCount(FMOD_STUDIO_BANK *bank, int *count);
+FMOD_RESULT F_API FMOD_Studio_Bank_GetUserPropertyByIndex(FMOD_STUDIO_BANK *bank, int index, FMOD_STUDIO_USER_PROPERTY *property);
+FMOD_RESULT F_API FMOD_Studio_Bank_GetUserProperty(FMOD_STUDIO_BANK *bank, const char *name, FMOD_STUDIO_USER_PROPERTY *property);
 
 /*
     Command playback information
