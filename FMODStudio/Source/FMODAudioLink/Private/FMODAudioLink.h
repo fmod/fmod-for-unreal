@@ -6,18 +6,27 @@
 #include "AudioDevice.h"
 #include "IBufferedAudioOutput.h"
 #include "FMODAudioLinkInputClient.h"
+#include "FMODSubmixListener.h"
+#include "FMODSourceListener.h"
 
 //* AudioLink Instance, a container holding shared pointers for lifetime management. */
 struct FFMODAudioLink : IAudioLink
 {
-    FSharedBufferedOutputPtr ProducerSP;
+    TSharedPtr<FFMODSubmixListener> SubmixListener = nullptr;
+    TSharedPtr<FFMODSourceListener> SourceListener = nullptr;
 
     FSharedFMODAudioLinkInputClientPtr ConsumerSP;
 
     FAudioDevice* AudioDevice;
 
-    FFMODAudioLink(const FSharedBufferedOutputPtr& InProducerSP, const FSharedFMODAudioLinkInputClientPtr& InConsumerSP, FAudioDevice* InAudioDevice = nullptr)
-        : ProducerSP(InProducerSP)
+    FFMODAudioLink(const TSharedPtr<FFMODSubmixListener>& InProducerSP, const FSharedFMODAudioLinkInputClientPtr& InConsumerSP, FAudioDevice* InAudioDevice = nullptr)
+        : SubmixListener(InProducerSP)
+        , ConsumerSP(InConsumerSP)
+        , AudioDevice(InAudioDevice)
+    {}
+
+    FFMODAudioLink(const TSharedPtr<FFMODSourceListener>& InProducerSP, const FSharedFMODAudioLinkInputClientPtr& InConsumerSP, FAudioDevice* InAudioDevice = nullptr)
+        : SourceListener(InProducerSP)
         , ConsumerSP(InConsumerSP)
         , AudioDevice(InAudioDevice)
     {}
@@ -27,10 +36,7 @@ struct FFMODAudioLink : IAudioLink
         if (ConsumerSP.IsValid())
         {
             ConsumerSP->Stop();
-        }
-        if (AudioDevice && ProducerSP.IsValid())
-        {
-            ProducerSP->Stop(AudioDevice);
+            ConsumerSP->Release();
         }
     }
 };

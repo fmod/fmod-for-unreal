@@ -58,6 +58,7 @@ namespace UnrealBuildTool.Rules
                     "SourceControl",
                     "ToolMenus",
                     "WorkspaceMenuStructure",
+                    "ApplicationCore",
                 }
                 );
         }

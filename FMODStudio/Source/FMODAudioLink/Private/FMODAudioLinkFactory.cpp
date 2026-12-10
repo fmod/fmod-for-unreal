@@ -1,36 +1,39 @@
 // Copyright (c), Firelight Technologies Pty, Ltd. 2023-2026.
 
 #include "FMODAudioLinkFactory.h"
-#include "FMODAudioLinkSynchronizer.h"
-#include "FMODAudioLinkSourcePushed.h"
-#include "FMODAudioLinkSettings.h"
-#include "FMODAudioLinkLog.h"
 #include "FMODAudioLinkComponent.h"
+#include "FMODAudioLinkLog.h"
+#include "FMODAudioLinkSettings.h"
+#include "FMODAudioLinkSourcePushed.h"
+#include "FMODAudioLinkSynchronizer.h"
+#include "FMODSourceListener.h"
 #include "FMODStudioModule.h"
 
 #include "Async/Async.h"
+#include "AudioDevice.h"
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
 #include "Sound/SoundSubmix.h"
 #include "Templates/SharedPointer.h"
-#include "AudioDevice.h"
+
+class FMixerDevice;
 
 bool FFMODAudioLinkFactory::bHasSubmix = false;
 
 FName FFMODAudioLinkFactory::GetFactoryNameStatic()
 {
-    static const FName FactoryName(TEXT("FMOD"));
+    static const FName FactoryName(TEXT("FMODAudioLink Factory"));
     return FactoryName;
 }
 
 FName FFMODAudioLinkFactory::GetFactoryName() const
 {
-	return GetFactoryNameStatic();
+    return GetFactoryNameStatic();
 }
 
 TSubclassOf<UAudioLinkSettingsAbstract> FFMODAudioLinkFactory::GetSettingsClass() const
 {
-	return UFMODAudioLinkSettings::StaticClass();
+    return UFMODAudioLinkSettings::StaticClass();
 }
 
 TUniquePtr<IAudioLink> FFMODAudioLinkFactory::CreateSubmixAudioLink(const FAudioLinkSubmixCreateArgs& InArgs)
@@ -59,43 +62,18 @@ TUniquePtr<IAudioLink> FFMODAudioLinkFactory::CreateSubmixAudioLink(const FAudio
     // Downcast to settings proxy
     const FSharedFMODAudioLinkSettingsProxyPtr FMODSettingsSP = InArgs.Settings->GetCastProxy<FFMODAudioLinkSettingsProxy>();
 
-    // Make buffer listener first, which is our producer.
-    IAudioLinkFactory::FSubmixBufferListenerCreateParams SubmixListenerCreateArgs;
-    SubmixListenerCreateArgs.SizeOfBufferInFrames = FMODSettingsSP->GetReceivingBufferSizeInFrames();
-    SubmixListenerCreateArgs.bShouldZeroBuffer = FMODSettingsSP->ShouldClearBufferOnReceipt();
-    FSharedBufferedOutputPtr ProducerSP = CreateSubmixBufferListener(SubmixListenerCreateArgs);
-
     // Create consumer.
-    FSharedFMODAudioLinkInputClientPtr ConsumerSP = MakeShared<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>(
-        ProducerSP, InArgs.Settings->GetProxy(), InArgs.Submix->GetFName());
+    FSharedFMODAudioLinkInputClientPtr ConsumerSP = MakeShared<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>(FMODSettingsSP, InArgs.Submix->GetFName());
 
-    // Setup a delegate to establish the link when we know the format.
-    ProducerSP->SetFormatKnownDelegate(
-        IBufferedAudioOutput::FOnFormatKnown::CreateLambda(
-            [ProducerSP, ConsumerSP, FMODSettingsSP](const IBufferedAudioOutput::FBufferFormat& InFormat)
-            {
-                // Unreal uses samples for 'Channels x samples' and frames for 'samples'
-                int32 BufferSizeInChannelSamples = FMODSettingsSP->GetReceivingBufferSizeInFrames() * InFormat.NumChannels;
-                int32 ReserveSizeInChannelSamples = (float)BufferSizeInChannelSamples * FMODSettingsSP->GetProducerConsumerBufferRatio();
-                int32 SilenceToAddToFirstBuffer = FMath::Min((float)BufferSizeInChannelSamples * FMODSettingsSP->GetInitialSilenceFillRatio(), ReserveSizeInChannelSamples);
+    TSharedRef<FFMODSubmixListener> Listener = MakeShared<FFMODSubmixListener>(ConsumerSP, FMODSettingsSP->ShouldClearBufferOnReceipt(), InArgs.Submix->GetFName());
+    Listener->Start(InArgs.Device, const_cast<USoundSubmix*>(InArgs.Submix.Get()));
+    ConsumerSP->SetupEvent();
 
-                ProducerSP->Reserve(ReserveSizeInChannelSamples, SilenceToAddToFirstBuffer);
-
-                ConsumerSP->Stop();
-
-                // Start the FMOD input object.
-                UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkFactory::CreateSubmixAudioLink: Start consumer."));
-                ConsumerSP->Start();
-            }));
-
-    // Start producer.
-    UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkFactory::CreateSubmixAudioLink: Start producer."));
-    ProducerSP->Start(InArgs.Device);
-
-    // Build a link, which owns both the consumer and producer.
-    return MakeUnique<FFMODAudioLink>(ProducerSP, ConsumerSP);
+    // Build a link, which owns both the consumer and listener.
+    return MakeUnique<FFMODAudioLink>(Listener, ConsumerSP, InArgs.Device);
 }
 
+// This is the path used with FMODAudioLinkComponents
 TUniquePtr<IAudioLink> FFMODAudioLinkFactory::CreateSourceAudioLink(const FAudioLinkSourceCreateArgs& InArgs)
 {
     if (!IFMODStudioModule::IsAvailable())
@@ -134,68 +112,21 @@ TUniquePtr<IAudioLink> FFMODAudioLinkFactory::CreateSourceAudioLink(const FAudio
     // Downcast to settings proxy.
     const FSharedFMODAudioLinkSettingsProxyPtr FMODSettingsSP = InArgs.Settings->GetCastProxy<FFMODAudioLinkSettingsProxy>();
 
-    // Make buffer listener first, which is our producer.
-    FSourceBufferListenerCreateParams SourceBufferCreateArgs;
-    SourceBufferCreateArgs.SizeOfBufferInFrames = FMODSettingsSP->GetReceivingBufferSizeInFrames();
-    SourceBufferCreateArgs.bShouldZeroBuffer = true;
-    SourceBufferCreateArgs.OwningComponent = InArgs.OwningComponent;
-    SourceBufferCreateArgs.AudioComponent = InArgs.AudioComponent;
-    FSharedBufferedOutputPtr ProducerSP = CreateSourceBufferListener(SourceBufferCreateArgs);
-
     static const FName UnknownOwner(TEXT("Unknown"));
     FName OwnerName = InArgs.OwningComponent.IsValid() ? InArgs.OwningComponent->GetFName() : UnknownOwner;
 
     // Create consumer.
-    FSharedFMODAudioLinkInputClientPtr ConsumerSP = MakeShared<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>(ProducerSP, FMODSettingsSP, OwnerName);
+    FSharedFMODAudioLinkInputClientPtr ConsumerSP = MakeShared<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>(FMODSettingsSP, OwnerName);
 
-    ProducerSP->SetFormatKnownDelegate(
-        IBufferedAudioOutput::FOnFormatKnown::CreateLambda(
-            [ProducerSP, ConsumerSP, FMODSettingsSP, WeakThis = InArgs.OwningComponent](const IBufferedAudioOutput::FBufferFormat& InFormat)
-            {
-                // Unreal uses samples for 'Channels x samples' and frames for 'samples'
-                int32 BufferSizeInChannelSamples = FMODSettingsSP->GetReceivingBufferSizeInFrames() * InFormat.NumChannels;
-                int32 ReserveSizeInChannelSamples = (float)BufferSizeInChannelSamples * FMODSettingsSP->GetProducerConsumerBufferRatio();
-                int32 SilenceToAddToFirstBuffer = FMath::Min((float)BufferSizeInChannelSamples * FMODSettingsSP->GetInitialSilenceFillRatio(), ReserveSizeInChannelSamples);
+    TSharedRef<FFMODSourceListener> Listener = MakeShared<FFMODSourceListener>(ConsumerSP, InArgs.AudioComponent, OwnerName);
+    InArgs.AudioComponent->SetSourceBufferListener(Listener, FMODSettingsSP->ShouldClearBufferOnReceipt());
 
-                IBufferedAudioOutput::FBufferFormat AudioFormat = {};
-                AudioFormat.NumChannels = InFormat.NumChannels;
-                AudioFormat.NumSamplesPerBlock = BufferSizeInChannelSamples;
-                AudioFormat.NumSamplesPerSec = InFormat.NumSamplesPerSec;
-                ConsumerSP->SetFormat(&AudioFormat);
-
-                // Set circular buffer ahead of first buffer.
-                ProducerSP->Reserve(ReserveSizeInChannelSamples, SilenceToAddToFirstBuffer);
-
-                AsyncTask(ENamedThreads::GameThread, [ConsumerSP, WeakThis]()
-                    {
-                        if (WeakThis.IsValid())
-                        {
-                            // Stop ahead of starting to play. This might not be necessary for submixes, but in case we get a format change.
-                            // As our link can remain open, stop anything playing on a format change.
-                            // This won't do anything if we're already stopped.
-                            ConsumerSP->Stop();
-
-                            // Start the FMOD input object.
-                            UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkFactory::CreateSourceAudioLink: Start consumer."));
-                            ConsumerSP->Start(Cast<UFMODAudioLinkComponent>(WeakThis.Get()));
-                        }
-                    });
-            }));
-    ProducerSP->SetBufferStreamEndDelegate(
-        IBufferedAudioOutput::FOnBufferStreamEnd::CreateLambda(
-            [ConsumerSP](const IBufferedAudioOutput::FBufferStreamEnd&)
-            {
-                UE_LOG(LogFMODAudioLink, Verbose, TEXT("FFMODAudioLinkFactory::CreateSourceAudioLink: Stop consumer."));
-                ConsumerSP->Stop();
-            }));
-
-    // Tell the Producer to Start receiving buffers from Sources.
-    // Pass a Lambda to do the some work when we know the Format, which starts FMOD up.
-    UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkFactory::CreateSourceAudioLink: Start producer."));
-    ProducerSP->Start(Handle ? Handle.GetAudioDevice() : nullptr);
+    // Tell the listener to Start receiving buffers from Sources.
+    UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkFactory::CreateSourceAudioLink: Start listener."));
+    Listener->Start(Handle.GetAudioDevice());
 
     // Make the link.
-    return MakeUnique<FFMODAudioLink>(ProducerSP, ConsumerSP);
+    return MakeUnique<FFMODAudioLink>(Listener, ConsumerSP, Handle ? Handle.GetAudioDevice() : nullptr);
 }
 
 IAudioLinkFactory::FAudioLinkSourcePushedSharedPtr FFMODAudioLinkFactory::CreateSourcePushedAudioLink(const FAudioLinkSourcePushedCreateArgs& InArgs)
@@ -203,7 +134,7 @@ IAudioLinkFactory::FAudioLinkSourcePushedSharedPtr FFMODAudioLinkFactory::Create
     if (IFMODStudioModule::IsAvailable())
     {
         UE_LOG(LogFMODAudioLink, VeryVerbose, TEXT("FFMODAudioLinkFactory::CreateSourcePushedAudioLink: Create AudioLink SourcePushed."));
-        return MakeShared<FFMODAudioLinkSourcePushed, ESPMode::ThreadSafe>(InArgs,this);
+        return MakeShared<FFMODAudioLinkSourcePushed, ESPMode::ThreadSafe>(InArgs, this);
     }
     UE_LOG(LogFMODAudioLink, Error, TEXT("FFMODAudioLinkFactory::CreateSourcePushedAudioLink: IFMODStudioModule not available."));
     return nullptr;

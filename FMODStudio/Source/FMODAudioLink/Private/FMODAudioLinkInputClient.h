@@ -2,58 +2,60 @@
 
 #pragma once
 
+#include "FMODAudioLinkSettings.h"
 #include "IAudioLink.h"
 #include "IAudioLinkFactory.h"
-#include "Templates/SharedPointer.h"
 #include "IBufferedAudioOutput.h"
-#include "DSP/BufferVectorOperations.h"
+#include "Templates/SharedPointer.h"
 
 #include "fmod_studio.hpp"
-
-class UFMODAudioLinkComponent;
-class FFMODAudioLinkInputClient;
 
 class FFMODAudioLinkInputClient : public TSharedFromThis<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>
 {
 public:
-    FFMODAudioLinkInputClient(const FSharedBufferedOutputPtr& InToConsumeFrom, const UAudioLinkSettingsAbstract::FSharedSettingsProxyPtr& InSettings, FName InNameOfProducingSource={});
+    FFMODAudioLinkInputClient(const FSharedFMODAudioLinkSettingsProxyPtr InSettings, FName InNameOfProducingSource = {});
     virtual ~FFMODAudioLinkInputClient();
 
     /// Used by all Audio Link sources.
     /// Optional component parameter that is used with the FMODAudioLinkComponent.
-    void Start(USceneComponent* InComponent = nullptr);
+    void SetupEvent(USceneComponent* InComponent = nullptr);
+    void PlayEvent();
     void Stop();
+    void Release();
+    void CreateProgrammerSound(IBufferedAudioOutput::FBufferFormat Format);
 
     struct FWorldState
     {
         FTransform WorldTransform;
     };
-    // Called from Consumer thread at game tick rate.
+
     void UpdateWorldState(const FWorldState&);
-    // Called from FMOD thread.
-    bool GetSamples(float* data, unsigned int datalen);
-
-    IBufferedAudioOutput::FBufferFormat* GetFormat();
-
-    /// Used Sound "Sources" instead of FormatKnownDelegate to store the format at the time of starting.
-    void SetFormat(const IBufferedAudioOutput::FBufferFormat *AudioFormat);
+    bool ConsumeSamples(const float* Data, int32 NumSamples);
 
     FName GetProducerName() const { return ProducerName; }
-    FMOD::Studio::EventInstance* EventInstance;
-    bool bShouldDelayStart = 0;
 
 private:
     void Register(const FName& NameOfProducingSource);
     void Unregister();
 
-    FWeakBufferedOutputPtr WeakProducer;
-    UAudioLinkSettingsAbstract::FSharedSettingsProxyPtr Settings;
+    FMOD_RESULT static EventCallback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE* event, void* parameters);
 
-    IBufferedAudioOutput::FBufferFormat UnrealFormat;
+    FSharedFMODAudioLinkSettingsProxyPtr Settings;
+
+    FMOD::Studio::EventInstance* EventInstance = nullptr;
+    FMOD::Sound* ProgrammerSound = nullptr;
+    bool bShouldDelayStart = 0;
+
+    unsigned int SoundLength = 0;
 
     FName ProducerName;
     FDelegateHandle IsLoadedHandle;
-    bool bExitEarly = 0;
+    bool bIs3d = 0;
+    int Offset = 0;
+    uint32 TotalSamples = 0;
+
+    bool bHasStarted = false;
+    uint32 TargetLatencySamples = 0;
 };
 
 using FSharedFMODAudioLinkInputClientPtr = TSharedPtr<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>;
