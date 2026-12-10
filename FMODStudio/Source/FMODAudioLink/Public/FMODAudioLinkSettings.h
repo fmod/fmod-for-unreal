@@ -19,8 +19,7 @@ public:
     const TSoftObjectPtr<UFMODEvent>& GetLinkEvent() const { return FMODLinkEvent; }
     int32 GetReceivingBufferSizeInFrames() const { return ReceivingBufferSizeInFrames; }
     bool ShouldClearBufferOnReceipt() const { return bShouldZeroBuffer; }
-    float GetProducerConsumerBufferRatio() const { return ProducerToConsumerBufferRatio; }
-    float GetInitialSilenceFillRatio() const { return InitialSilenceFillRatio; }
+    int GetTargetLatencyMs() const { return TargetLatencyMs; }
 
     void Update(const UFMODAudioLinkSettings&);
 
@@ -44,8 +43,7 @@ private:
     int32 ReceivingBufferSizeInFrames;
     bool bShouldZeroBuffer = true;
     bool bIsEventDataLoaded = false;
-    float ProducerToConsumerBufferRatio = 2.0f;
-    float InitialSilenceFillRatio = 1.0f;
+    int TargetLatencyMs = 50;
 };
 
 using FSharedFMODAudioLinkSettingsProxyPtr = TSharedPtr<FFMODAudioLinkSettingsProxy, ESPMode::ThreadSafe>;
@@ -55,20 +53,17 @@ class FMODSTUDIO_API UFMODAudioLinkSettings : public UAudioLinkSettingsAbstract
 {
     GENERATED_BODY()
 
+    /** FMOD Event to use for the AudioLink connection. */
     UPROPERTY(Config, EditAnywhere, Category = default)
     TSoftObjectPtr<UFMODEvent> LinkEvent;
 
-    /** If this is set, the receiving code will clear the buffer after it's read, so it's not rendered by Unreal. Only applies if running both renderers at once.  */
+    /** If this is set, the receiving code will clear the buffer after it's read, so it's not rendered by Unreal. Only applies if running both renderers at once. */
     UPROPERTY(Config, EditAnywhere, Category = default)
     bool bShouldClearBufferOnReceipt = true;
 
-    /** This is the ratio of producer to consumer buffer size, 2.0 means its twice as big as the consumer buffer.  */
-    UPROPERTY(Config, EditAnywhere, Category = default)
-    float ProducerToConsumerBufferRatio = 2.0f;
-
-    /** Ratio of initial buffer to fill with silence ahead of consumption. Adjusting this can resolve starvation at the cost of added latency. */
-    UPROPERTY(Config, EditAnywhere, Category = default)
-    float InitialSilenceFillRatio = 1.0f;
+    /** Target latency in Milliseconds. Default = 50ms. */
+    UPROPERTY(Config, EditAnywhere, Category = default, meta = (ClampMin = 1, ClampMax = 1000))
+    int TargetLatencyMs = 50;
 
     void RequestLoadLinkEvent() const;
 
