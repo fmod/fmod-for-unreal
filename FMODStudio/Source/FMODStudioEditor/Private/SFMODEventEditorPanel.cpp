@@ -298,4 +298,4 @@ FText SFMODEventEditorPanel::GetParameterValueAsText(FMOD_STUDIO_PARAMETER_ID Pa
     return FText::AsNumber(FMODEventEditorPtr.Pin()->GetParameterValue(ParameterId));
 }
 
-#undef LOC_NAMESPACE
+#undef LOCTEXT_NAMESPACE
